@@ -40,7 +40,8 @@ bot = ResourceBot(command_prefix="!", intents=intents)
 DB_PATH = os.getenv("LEAK_DB_PATH", "leaks.sqlite3")
 
 def db_connect():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(LEAK_DB_PATH)
+conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE IF NOT EXISTS leaks (message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, created_at TEXT NOT NULL, source TEXT NOT NULL)")
     conn.execute("CREATE TABLE IF NOT EXISTS monthly_resets (guild_id TEXT PRIMARY KEY, reset_at TEXT NOT NULL, reset_by TEXT NOT NULL, new_payout_policy INTEGER NOT NULL DEFAULT 0)")
     conn.execute("CREATE TABLE IF NOT EXISTS x_accounts (guild_id TEXT NOT NULL, username TEXT NOT NULL, x_user_id TEXT NOT NULL, channel_id TEXT NOT NULL, added_at TEXT NOT NULL, added_by TEXT NOT NULL, PRIMARY KEY (guild_id, username))")
