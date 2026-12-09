@@ -722,11 +722,8 @@ def tycoon_dashboard_embed(user: discord.abc.User, player: dict, note: str | Non
     embed = discord.Embed(
         title="୨୧  INFINITY TYCOON  ୨୧",
         description=(
-            "**THE LUXURY LIFE STARTS HERE**
-"
-            "*Build your empire • Collect your fortune • Rule the leaderboard*
-
-"
+            "**THE LUXURY LIFE STARTS HERE**\n"
+            "*Build your empire • Collect your fortune • Rule the leaderboard*\n\n"
             f"Welcome to the empire, {user.mention}. Your progress is yours alone, but the whole server can watch you rise."
         ),
         color=TYCOON_PINK,
@@ -736,8 +733,7 @@ def tycoon_dashboard_embed(user: discord.abc.User, player: dict, note: str | Non
     embed.add_field(name="୨୧ MARKETING", value=f"**LEVEL {player['marketing']}**", inline=True)
     embed.add_field(
         name="🎀 YOUR EMPIRE",
-        value="
-".join(businesses) if businesses else "*Your empire is waiting to be built…*",
+        value="\n".join(businesses) if businesses else "*Your empire is waiting to be built…*",
         inline=False,
     )
     embed.add_field(
