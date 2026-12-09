@@ -24,6 +24,7 @@ intents.message_content = True
 
 class ResourceBot(commands.Bot):
     async def setup_hook(self):
+        self.add_view(TycoonDashboardView())
         if GUILD:
             self.tree.copy_global_to(guild=GUILD)
             await self.tree.sync(guild=GUILD)
@@ -44,6 +45,7 @@ def db_connect():
     conn.execute("CREATE TABLE IF NOT EXISTS monthly_resets (guild_id TEXT PRIMARY KEY, reset_at TEXT NOT NULL, reset_by TEXT NOT NULL, new_payout_policy INTEGER NOT NULL DEFAULT 0)")
     conn.execute("CREATE TABLE IF NOT EXISTS x_accounts (guild_id TEXT NOT NULL, username TEXT NOT NULL, x_user_id TEXT NOT NULL, channel_id TEXT NOT NULL, added_at TEXT NOT NULL, added_by TEXT NOT NULL, PRIMARY KEY (guild_id, username))")
     conn.execute("CREATE TABLE IF NOT EXISTS x_seen_posts (tweet_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, username TEXT NOT NULL, channel_id TEXT NOT NULL, created_at TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS tycoon_players (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, cash INTEGER NOT NULL DEFAULT 500, businesses TEXT NOT NULL DEFAULT 'lemonade', marketing INTEGER NOT NULL DEFAULT 0, last_collect REAL NOT NULL, last_daily REAL NOT NULL DEFAULT 0, PRIMARY KEY (guild_id, user_id))")
     # Upgrade databases created by earlier bot versions without affecting the in-progress period.
     columns = {row[1] for row in conn.execute("PRAGMA table_info(monthly_resets)").fetchall()}
     if "new_payout_policy" not in columns:
@@ -638,5 +640,284 @@ async def on_message(message: discord.Message):
 
     # Preserve prefix commands even when a link was posted.
     await bot.process_commands(message)
+
+
+# ---------------------------------------------------------------------------
+# INFINITY TYCOON — pink coquette / glam idle game
+# Each member has a separate empire, saved in this bot's existing SQLite DB.
+# ---------------------------------------------------------------------------
+
+TYCOON_STARTING_CASH = 500
+TYCOON_MAX_OFFLINE_HOURS = 24
+TYCOON_PINK = discord.Color.from_rgb(255, 155, 205)
+TYCOON_DARK_PINK = discord.Color.from_rgb(218, 83, 151)
+
+TYCOON_BUSINESSES = [
+    {"key": "lemonade", "name": "Lemonade Stand", "emoji": "🍋", "cost": 0, "income": 25},
+    {"key": "boutique", "name": "Pink Boutique", "emoji": "🎀", "cost": 500, "income": 75},
+    {"key": "cafe", "name": "Coquette Café", "emoji": "☕", "cost": 2000, "income": 220},
+    {"key": "salon", "name": "Glam Salon", "emoji": "💅", "cost": 8000, "income": 750},
+    {"key": "hotel", "name": "Rosewater Hotel", "emoji": "🏨", "cost": 35000, "income": 2800},
+    {"key": "fashion", "name": "Luxury Fashion House", "emoji": "👛", "cost": 150000, "income": 11000},
+    {"key": "jewelry", "name": "Diamond Jewelry Co.", "emoji": "💎", "cost": 600000, "income": 45000},
+]
+
+def tycoon_money(amount: int) -> str:
+    return f"${amount:,.0f}"
+
+def tycoon_get_player(guild_id: int, user_id: int) -> dict:
+    conn = db_connect()
+    try:
+        now = datetime.now(timezone.utc).timestamp()
+        conn.execute(
+            "INSERT OR IGNORE INTO tycoon_players "
+            "(guild_id,user_id,cash,businesses,marketing,last_collect,last_daily) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (str(guild_id), str(user_id), TYCOON_STARTING_CASH, "lemonade", 0, now, 0),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT guild_id,user_id,cash,businesses,marketing,last_collect,last_daily "
+            "FROM tycoon_players WHERE guild_id=? AND user_id=?",
+            (str(guild_id), str(user_id)),
+        ).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+def tycoon_save_player(guild_id: int, user_id: int, **fields):
+    allowed = {"cash", "businesses", "marketing", "last_collect", "last_daily"}
+    if not fields or not set(fields).issubset(allowed):
+        raise ValueError("Invalid INFINITY TYCOON database update.")
+    assignments = ", ".join(f"{key}=?" for key in fields)
+    values = list(fields.values()) + [str(guild_id), str(user_id)]
+    conn = db_connect()
+    try:
+        conn.execute(
+            f"UPDATE tycoon_players SET {assignments} WHERE guild_id=? AND user_id=?",
+            values,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+def tycoon_owned(player: dict) -> set[str]:
+    return set(filter(None, player["businesses"].split(",")))
+
+def tycoon_income_per_hour(player: dict) -> int:
+    owned = tycoon_owned(player)
+    base = sum(b["income"] for b in TYCOON_BUSINESSES if b["key"] in owned)
+    return int(base * (1 + 0.25 * player["marketing"]))
+
+def tycoon_dashboard_embed(user: discord.abc.User, player: dict, note: str | None = None):
+    owned = tycoon_owned(player)
+    businesses = [
+        f"{b['emoji']} {b['name']}"
+        for b in TYCOON_BUSINESSES if b["key"] in owned
+    ]
+    embed = discord.Embed(
+        title="୨୧ INFINITY TYCOON ୨୧",
+        description=f"*Build your empire. Live the glam life.*\n\nWelcome, {user.mention}!",
+        color=TYCOON_PINK,
+    )
+    embed.add_field(name="💵 Your Cash", value=f"**{tycoon_money(player['cash'])}**", inline=True)
+    embed.add_field(name="💸 Income / Hour", value=f"**{tycoon_money(tycoon_income_per_hour(player))}**", inline=True)
+    embed.add_field(name="✨ Marketing Level", value=f"**{player['marketing']}**", inline=True)
+    embed.add_field(name="🏩 Your Empire", value="\n".join(businesses) or "No businesses yet.", inline=False)
+    embed.add_field(
+        name="💌 How it works",
+        value=f"Your businesses earn cash while you're away. Collect up to {TYCOON_MAX_OFFLINE_HOURS} hours of earnings!",
+        inline=False,
+    )
+    if note:
+        embed.add_field(name="🎀 Update", value=note, inline=False)
+    embed.set_footer(text="Individual empires • Progress saves automatically")
+    return embed
+
+def tycoon_businesses_embed(player: dict, note: str | None = None):
+    owned = tycoon_owned(player)
+    lines = []
+    for business in TYCOON_BUSINESSES:
+        status = "✅ Owned" if business["key"] in owned else f"🔒 {tycoon_money(business['cost'])}"
+        lines.append(f"{business['emoji']} **{business['name']}** — {tycoon_money(business['income'])}/hr · {status}")
+    embed = discord.Embed(title="🎀 The Business Boutique", description="\n".join(lines), color=TYCOON_PINK)
+    embed.add_field(name="Your cash", value=tycoon_money(player["cash"]), inline=True)
+    if note:
+        embed.add_field(name="💌 Update", value=note, inline=False)
+    embed.set_footer(text="Choose a business below to purchase it.")
+    return embed
+
+class TycoonBusinessSelect(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(
+                label=b["name"],
+                value=b["key"],
+                description=f"{tycoon_money(b['cost'])} purchase · {tycoon_money(b['income'])}/hr",
+                emoji=b["emoji"],
+            )
+            for b in TYCOON_BUSINESSES if b["cost"] > 0
+        ]
+        super().__init__(
+            placeholder="Choose a business to buy…",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="tycoon:business_select",
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use INFINITY TYCOON inside your server.", ephemeral=True)
+        player = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        key = self.values[0]
+        business = next((b for b in TYCOON_BUSINESSES if b["key"] == key), None)
+        if business is None:
+            return await interaction.response.send_message("That business could not be found.", ephemeral=True)
+        if key in tycoon_owned(player):
+            return await interaction.response.send_message("You already own that business! 🎀", ephemeral=True)
+        if player["cash"] < business["cost"]:
+            return await interaction.response.send_message(
+                f"You need **{tycoon_money(business['cost'] - player['cash'])}** more for {business['name']}.",
+                ephemeral=True,
+            )
+        owned = tycoon_owned(player)
+        owned.add(key)
+        tycoon_save_player(
+            interaction.guild_id, interaction.user.id,
+            cash=player["cash"] - business["cost"],
+            businesses=",".join(sorted(owned)),
+        )
+        updated = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        await interaction.response.edit_message(
+            embed=tycoon_businesses_embed(updated, f"You bought **{business['name']}**! Your empire is growing. 💗"),
+            view=self.view,
+        )
+
+class TycoonBusinessView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+        self.add_item(TycoonBusinessSelect())
+
+class TycoonDashboardView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Collect", emoji="💰", style=discord.ButtonStyle.success, custom_id="tycoon:collect", row=0)
+    async def collect(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use INFINITY TYCOON inside your server.", ephemeral=True)
+        player = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        now = datetime.now(timezone.utc).timestamp()
+        elapsed = min(max(0, now - player["last_collect"]), TYCOON_MAX_OFFLINE_HOURS * 3600)
+        earned = int(tycoon_income_per_hour(player) * elapsed / 3600)
+        tycoon_save_player(interaction.guild_id, interaction.user.id, cash=player["cash"] + earned, last_collect=now)
+        updated = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        await interaction.response.send_message(
+            embed=tycoon_dashboard_embed(interaction.user, updated, f"You collected **{tycoon_money(earned)}**! 💗"),
+            view=TycoonDashboardView(),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Businesses", emoji="🏩", style=discord.ButtonStyle.primary, custom_id="tycoon:businesses", row=0)
+    async def businesses(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use INFINITY TYCOON inside your server.", ephemeral=True)
+        player = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        await interaction.response.send_message(embed=tycoon_businesses_embed(player), view=TycoonBusinessView(), ephemeral=True)
+
+    @discord.ui.button(label="Upgrade", emoji="✨", style=discord.ButtonStyle.primary, custom_id="tycoon:upgrade", row=0)
+    async def upgrade(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use INFINITY TYCOON inside your server.", ephemeral=True)
+        player = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        next_level = player["marketing"] + 1
+        cost = 1000 * next_level ** 2
+        if player["cash"] < cost:
+            return await interaction.response.send_message(
+                f"Your next marketing upgrade costs **{tycoon_money(cost)}**. You need **{tycoon_money(cost - player['cash'])}** more.",
+                ephemeral=True,
+            )
+        tycoon_save_player(interaction.guild_id, interaction.user.id, cash=player["cash"] - cost, marketing=next_level)
+        updated = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        await interaction.response.send_message(
+            embed=tycoon_dashboard_embed(interaction.user, updated, f"Marketing upgraded to level **{next_level}**! Income increased. 💖"),
+            view=TycoonDashboardView(),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Daily Gift", emoji="🎁", style=discord.ButtonStyle.secondary, custom_id="tycoon:daily", row=0)
+    async def daily(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use INFINITY TYCOON inside your server.", ephemeral=True)
+        player = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        now = datetime.now(timezone.utc).timestamp()
+        remaining = 86400 - (now - player["last_daily"])
+        if remaining > 0:
+            hours, minutes = int(remaining // 3600), int((remaining % 3600) // 60)
+            return await interaction.response.send_message(
+                f"You already claimed your daily gift! Come back in **{hours}h {minutes}m**. 🎀",
+                ephemeral=True,
+            )
+        reward = 750 + player["marketing"] * 100
+        tycoon_save_player(interaction.guild_id, interaction.user.id, cash=player["cash"] + reward, last_daily=now)
+        updated = tycoon_get_player(interaction.guild_id, interaction.user.id)
+        await interaction.response.send_message(
+            embed=tycoon_dashboard_embed(interaction.user, updated, f"Your daily gift is **{tycoon_money(reward)}**! 🎁"),
+            view=TycoonDashboardView(),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="Leaderboard", emoji="🏆", style=discord.ButtonStyle.secondary, custom_id="tycoon:leaderboard", row=1)
+    async def leaderboard(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use INFINITY TYCOON inside your server.", ephemeral=True)
+        conn = db_connect()
+        try:
+            rows = conn.execute(
+                "SELECT user_id,cash FROM tycoon_players WHERE guild_id=? ORDER BY cash DESC LIMIT 10",
+                (str(interaction.guild_id),),
+            ).fetchall()
+        finally:
+            conn.close()
+        if not rows:
+            return await interaction.response.send_message("No tycoons yet. Start with `/tycoon`! 🎀", ephemeral=True)
+        lines = []
+        for rank, row in enumerate(rows, start=1):
+            member = interaction.guild.get_member(int(row[0])) if interaction.guild else None
+            display_name = member.display_name if member else f"Player {str(row[0])[-4:]}"
+            lines.append(f"**{rank}.** {discord.utils.escape_markdown(display_name)} — {tycoon_money(int(row[1]))}")
+        embed = discord.Embed(title="🏆 INFINITY TYCOON — Top 10", description="\n".join(lines), color=TYCOON_DARK_PINK)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.tree.command(name="tycoon", description="Open your personal INFINITY TYCOON empire.")
+async def tycoon(interaction: discord.Interaction):
+    if interaction.guild_id is None:
+        return await interaction.response.send_message("Please use this command inside your server.", ephemeral=True)
+    player = tycoon_get_player(interaction.guild_id, interaction.user.id)
+    await interaction.response.send_message(
+        embed=tycoon_dashboard_embed(interaction.user, player),
+        view=TycoonDashboardView(),
+        ephemeral=True,
+    )
+
+@bot.tree.command(name="tycoon_help", description="Learn how to play INFINITY TYCOON.")
+async def tycoon_help(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="🎀 How to Play INFINITY TYCOON",
+        description=(
+            "• Use **/tycoon** to open your personal dashboard.\n"
+            "• Press **Collect** to claim your passive business income.\n"
+            "• Buy businesses to earn more cash every hour.\n"
+            "• Upgrade marketing to boost all business income.\n"
+            "• Claim a daily cash gift every 24 hours.\n"
+            "• Check the server leaderboard to compare cash balances.\n\n"
+            "Every player has an individual empire, and progress is saved automatically."
+        ),
+        color=TYCOON_PINK,
+    )
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
 
 bot.run(TOKEN)
