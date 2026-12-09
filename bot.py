@@ -713,39 +713,70 @@ def tycoon_income_per_hour(player: dict) -> int:
 def tycoon_dashboard_embed(user: discord.abc.User, player: dict, note: str | None = None):
     owned = tycoon_owned(player)
     businesses = [
-        f"{b['emoji']} {b['name']}"
-        for b in TYCOON_BUSINESSES if b["key"] in owned
+        f"{b['emoji']} **{b['name']}**"
+        for b in TYCOON_BUSINESSES if b['key'] in owned
     ]
+    income = tycoon_income_per_hour(player)
+    next_level = player["marketing"] + 1
+    upgrade_cost = 1000 * next_level ** 2
     embed = discord.Embed(
-        title="୨୧ INFINITY TYCOON ୨୧",
-        description=f"*Build your empire. Live the glam life.*\n\nWelcome, {user.mention}!",
+        title="୨୧  INFINITY TYCOON  ୨୧",
+        description=(
+            "**THE LUXURY LIFE STARTS HERE**
+"
+            "*Build your empire • Collect your fortune • Rule the leaderboard*
+
+"
+            f"Welcome to the empire, {user.mention}. Your progress is yours alone, but the whole server can watch you rise."
+        ),
         color=TYCOON_PINK,
     )
-    embed.add_field(name="💵 Your Cash", value=f"**{tycoon_money(player['cash'])}**", inline=True)
-    embed.add_field(name="💸 Income / Hour", value=f"**{tycoon_money(tycoon_income_per_hour(player))}**", inline=True)
-    embed.add_field(name="✨ Marketing Level", value=f"**{player['marketing']}**", inline=True)
-    embed.add_field(name="🏩 Your Empire", value="\n".join(businesses) or "No businesses yet.", inline=False)
+    embed.add_field(name="୨୧ CASH BALANCE", value=f"**{tycoon_money(player['cash'])}**", inline=True)
+    embed.add_field(name="୨୧ HOURLY PROFIT", value=f"**{tycoon_money(income)}**", inline=True)
+    embed.add_field(name="୨୧ MARKETING", value=f"**LEVEL {player['marketing']}**", inline=True)
     embed.add_field(
-        name="💌 How it works",
-        value=f"Your businesses earn cash while you're away. Collect up to {TYCOON_MAX_OFFLINE_HOURS} hours of earnings!",
+        name="🎀 YOUR EMPIRE",
+        value="
+".join(businesses) if businesses else "*Your empire is waiting to be built…*",
         inline=False,
     )
+    embed.add_field(
+        name="💎 NEXT INVESTMENT",
+        value=f"Marketing level **{next_level}** · {tycoon_money(upgrade_cost)}",
+        inline=True,
+    )
+    embed.add_field(
+        name="🏛️ BUSINESS PORTFOLIO",
+        value=f"**{len(owned)} / {len(TYCOON_BUSINESSES)}** businesses owned",
+        inline=True,
+    )
     if note:
-        embed.add_field(name="🎀 Update", value=note, inline=False)
-    embed.set_footer(text="Individual empires • Progress saves automatically")
+        embed.add_field(name="💌 EMPIRE UPDATE", value=note, inline=False)
+    embed.set_footer(text="INFINITY TYCOON  •  Individual empires  •  Auto-saved progress")
     return embed
 
 def tycoon_businesses_embed(player: dict, note: str | None = None):
     owned = tycoon_owned(player)
     lines = []
     for business in TYCOON_BUSINESSES:
-        status = "✅ Owned" if business["key"] in owned else f"🔒 {tycoon_money(business['cost'])}"
-        lines.append(f"{business['emoji']} **{business['name']}** — {tycoon_money(business['income'])}/hr · {status}")
-    embed = discord.Embed(title="🎀 The Business Boutique", description="\n".join(lines), color=TYCOON_PINK)
-    embed.add_field(name="Your cash", value=tycoon_money(player["cash"]), inline=True)
+        if business["key"] in owned:
+            status = "<:owned:0> OWNED" if False else "✦ OWNED"
+        else:
+            status = f"🔒 {tycoon_money(business['cost'])}"
+        lines.append(
+            f"{business['emoji']} **{business['name']}**\n"
+            f"　{tycoon_money(business['income'])} / hour  ·  {status}"
+        )
+    embed = discord.Embed(
+        title="୨୧ THE BUSINESS BOUTIQUE ୨୧",
+        description="*Choose your next luxury investment.*\n\n" + "\n\n".join(lines),
+        color=TYCOON_PINK,
+    )
+    embed.add_field(name="💵 AVAILABLE CASH", value=f"**{tycoon_money(player['cash'])}**", inline=True)
+    embed.add_field(name="💸 CURRENT INCOME", value=f"**{tycoon_money(tycoon_income_per_hour(player))}/hr**", inline=True)
     if note:
-        embed.add_field(name="💌 Update", value=note, inline=False)
-    embed.set_footer(text="Choose a business below to purchase it.")
+        embed.add_field(name="🎀 PURCHASE UPDATE", value=note, inline=False)
+    embed.set_footer(text="Select a locked business below to purchase it • Each empire is individual")
     return embed
 
 class TycoonBusinessSelect(discord.ui.Select):
@@ -793,6 +824,10 @@ class TycoonBusinessSelect(discord.ui.Select):
         await interaction.response.edit_message(
             embed=tycoon_businesses_embed(updated, f"You bought **{business['name']}**! Your empire is growing. 💗"),
             view=self.view,
+        )
+        await interaction.followup.send(
+            f"🎀 **EMPIRE EXPANSION!** {interaction.user.mention} just opened **{business['name']}** and added {tycoon_money(business['income'])}/hr to their empire!",
+            allowed_mentions=discord.AllowedMentions(users=True),
         )
 
 class TycoonBusinessView(discord.ui.View):
@@ -889,9 +924,9 @@ class TycoonDashboardView(discord.ui.View):
             display_name = member.display_name if member else f"Player {str(row[0])[-4:]}"
             lines.append(f"**{rank}.** {discord.utils.escape_markdown(display_name)} — {tycoon_money(int(row[1]))}")
         embed = discord.Embed(title="🏆 INFINITY TYCOON — Top 10", description="\n".join(lines), color=TYCOON_DARK_PINK)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.response.send_message(embed=embed)
 
-@bot.tree.command(name="tycoon", description="Open your personal INFINITY TYCOON empire.")
+@bot.tree.command(name="tycoon", description="Open the public INFINITY TYCOON empire dashboard.")
 async def tycoon(interaction: discord.Interaction):
     if interaction.guild_id is None:
         return await interaction.response.send_message("Please use this command inside your server.", ephemeral=True)
@@ -899,7 +934,7 @@ async def tycoon(interaction: discord.Interaction):
     await interaction.response.send_message(
         embed=tycoon_dashboard_embed(interaction.user, player),
         view=TycoonDashboardView(),
-        ephemeral=True,
+        ephemeral=False,
     )
 
 @bot.tree.command(name="tycoon_help", description="Learn how to play INFINITY TYCOON.")
